@@ -36,7 +36,7 @@ class Acc_Metric:
 
 
 def evaluate_svm(train_features, train_labels, test_features, test_labels):
-    clf = LinearSVC(C=0.075)
+    clf = LinearSVC(C=0.075, dual=False)
     clf.fit(train_features, train_labels)
     pred = clf.predict(test_features)
     return np.sum(test_labels == pred) * 1. / pred.shape[0]
@@ -178,7 +178,8 @@ def run_net(args, config, train_writer=None, val_writer=None):
                     delta_hyperbolocity_img_feature.append(delta_naive_gpu(distance_method(img_feature)).cpu())
 
                     if lorentz_flag == True:
-                        distance_method_lorentz = L.lorentz_distance_matrix
+                        _eval_curv = raw_model.curv.exp().detach() if hasattr(raw_model, 'curv') else 1.0
+                        distance_method_lorentz = lambda x: L.lorentz_distance_matrix(x, curvature=_eval_curv)
                         lorentz_delta_hyperbolocity_text_token.append(delta_naive_gpu(distance_method_lorentz(text_token)).cpu())
                         lorentz_delta_hyperbolocity_text_feature.append(delta_naive_gpu(distance_method_lorentz(text_feature)).cpu())
                         lorentz_delta_hyperbolocity_x_full_hyperbolic.append(delta_naive_gpu(distance_method_lorentz(x_full_hyperbolic)).cpu())
@@ -307,21 +308,25 @@ def run_net(args, config, train_writer=None, val_writer=None):
                              delta_hyperbolocity[3][0], delta_hyperbolocity[3][1],
                              delta_hyperbolocity[4][0], delta_hyperbolocity[4][1]), logger=logger)
 
-        builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args, logger=logger)
-        # if loss_best == None:
-        #     loss_best = losses.avg()[0]
-        # if loss_best < losses.avg()[0]:
-        #     builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-best', args, logger=logger)
-        #     loss_best = losses.avg()[0]
+        need_val = (config.validate != "none" and epoch % args.val_freq == 0)
+        if need_val or (epoch % args.val_freq == 0) or (epoch == config.max_epoch):
+            builder.save_checkpoint(
+                base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args,
+                logger=logger, skip_frozen_teacher=True
+            )
 
-        if config.validate != "none" and epoch % args.val_freq == 0:
+        if need_val:
+            torch.cuda.empty_cache()
             # Validate the current model
             metrics = validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, args, config, logger=logger)
 
             # Save ckeckpoints
             if metrics.better_than(best_metrics):
                 best_metrics = metrics
-                builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-best', args, logger=logger)
+                builder.save_checkpoint(
+                    base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-best', args,
+                    logger=logger, skip_frozen_teacher=True
+                )
 
         if epoch % 25 == 0 and epoch >= 250:
             builder.save_pretrain_model(base_model, optimizer, epoch, metrics, best_metrics, f'ckpt-epoch-{epoch:03d}',

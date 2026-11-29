@@ -2,7 +2,7 @@ from tools import pretrain_run_net as pretrain
 from tools import finetune_run_net as finetune
 from tools import test_run_net as test_net
 from tools import zeroshot_run_net as zeroshot
-# from tools import zeroshot_run_net_meru as zeroshot
+from tools import zeroshot_run_net_meru as zeroshot_meru
 from tools import svm_run_net as svm
 from utils import parser, dist_utils, misc
 from utils.logger import *
@@ -131,8 +131,13 @@ def main():
     # run
     if args.test:
         test_net(args, config)
+    elif args.zeroshot_meru:
+        zeroshot_meru(args, config)
     elif args.zeroshot:
-        zeroshot(args, config)
+        if hasattr(config, 'modelx'):
+            zeroshot_meru(args, config)
+        else:
+            zeroshot(args, config)
     elif args.svm:
         svm(args, config)
     else:

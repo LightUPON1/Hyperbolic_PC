@@ -57,6 +57,11 @@ def get_args():
         default=False,
         help='zero-shot')
     parser.add_argument(
+        '--zeroshot_meru',
+        action='store_true',
+        default=False,
+        help='zero-shot using MERU hyperbolic text encoder (runner_zeroshot_meru)')
+    parser.add_argument(
         '--test',
         action='store_true',
         default=False,

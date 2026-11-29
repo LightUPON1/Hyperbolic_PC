@@ -64,26 +64,23 @@ def dist(x, y, *, c=1.0, keepdim=False):
     c = torch.as_tensor(c).type_as(x)
     return _dist(x, y, c, keepdim=keepdim)
 @torch.no_grad()
-def lorentz_distance_matrix(points: torch.Tensor, curvature: float = torch.tensor(1.0)) -> torch.Tensor:
+def lorentz_distance_matrix(points: torch.Tensor, curvature: float = 1.0) -> torch.Tensor:
     """
-    Computes the geodesic distance matrix between all points in Hyperbolic space.
+    Computes the pairwise Lorentz geodesic distance matrix between all points
+    on the hyperboloid of curvature `-curvature`.
 
     Args:
-        points (torch.Tensor): A tensor of shape (N, D) where N is the number of points and D is the dimension of each point.
-        curvature (float): The curvature of the hyperbolic space.
+        points (torch.Tensor): Space components of shape (N, D).
+        curvature (float | Tensor): Positive curvature magnitude `c`.
 
     Returns:
-        torch.Tensor: The geodesic distance matrix of shape (N, N).
+        torch.Tensor: Geodesic distance matrix of shape (N, N).
     """
-    curvature = torch.as_tensor(curvature).type_as(points)
-    # Compute pairwise distances using broadcasting
-    expanded_points = points.unsqueeze(1)  # Shape: (N, 1, D)
-    expanded_points_T = points.unsqueeze(0)  # Shape: (1, N, D)
-    # Compute the distance matrix
-    distance_matrix = dist(expanded_points, expanded_points_T, c=curvature, keepdim=False)
-    # Fill the lower triangular part to ensure symmetry
-    # distance_matrix = torch.triu(distance_matrix) + torch.tril(distance_matrix.T, diagonal=-1)
-    return distance_matrix
+    pts = points.float()
+    c = torch.as_tensor(curvature, dtype=pts.dtype, device=pts.device)
+    d = pairwise_dist(pts, pts, curv=c, eps=1e-7)
+    d.fill_diagonal_(0.0)
+    return d
 ############################################################################################################################################
 
 

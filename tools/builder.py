@@ -15,11 +15,14 @@ from timm.scheduler import CosineLRScheduler
 def dataset_builder(args, config):
     dataset = build_dataset_from_cfg(config._base_, config.others)
     shuffle = config.others.subset == 'train'
+    num_w = int(args.num_workers)
     if args.distributed:
         sampler = torch.utils.data.distributed.DistributedSampler(dataset, shuffle=shuffle)
         dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.others.bs,
-                                                 num_workers=int(args.num_workers),
+                                                 num_workers=num_w,
                                                  drop_last=config.others.subset == 'train',
+                                                 pin_memory=True,
+                                                 persistent_workers=(num_w > 0),
                                                  # worker_init_fn=worker_init_fn,
                                                  sampler=sampler)
     else:
@@ -28,7 +31,9 @@ def dataset_builder(args, config):
                                                  batch_size=config.others.bs,
                                                  shuffle=shuffle,
                                                  drop_last=config.others.subset == 'train',
-                                                 num_workers=int(args.num_workers),
+                                                 num_workers=num_w,
+                                                 pin_memory=True,
+                                                 persistent_workers=(num_w > 0),
                                                  # worker_init_fn=worker_init_fn
                                                  )
     return sampler, dataloader
@@ -143,10 +148,18 @@ def resume_optimizer(optimizer, args, logger=None):
     optimizer.load_state_dict(state_dict['optimizer'])
 
 
-def save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, prefix, args, logger=None):
+def save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, prefix, args, logger=None, skip_frozen_teacher=False):
+    if os.environ.get('NO_SAVE_CKPT'):
+        return
     if args.local_rank == 0:
+        state_dict = base_model.module.state_dict() if args.distributed else base_model.state_dict()
+        if skip_frozen_teacher:
+            state_dict = {
+                k: v for k, v in state_dict.items()
+                if 'img_encoder' not in k and 'text_encoder' not in k
+            }
         torch.save({
-            'base_model': base_model.module.state_dict() if args.distributed else base_model.state_dict(),
+            'base_model': state_dict,
             'optimizer': optimizer.state_dict(),
             'epoch': epoch,
             'metrics': metrics.state_dict() if metrics is not None else dict(),

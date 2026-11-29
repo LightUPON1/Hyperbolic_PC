@@ -1,66 +1,87 @@
+"""Plot hyperbolicity (mean +/- std) and SVM classification accuracy curves (Fig. 1a / 1b)."""
+
+import argparse
+import os
 import re
+import matplotlib
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-# 读取日志文件
-log_file_path = '/home/ubuntu/CodeSpace/Hyperbolic_PC/experiments/base/pretrain/meru_debug/20241027_135708.log'
-# log_file_path = '/home/ubuntu/CodeSpace/Hyperbolic_PC/experiments/base_meru/pretrain/meru_debug/20241026_095602.log'
-with open(log_file_path, 'r') as file:
-    log_content = file.read()
 
-plt.figure(figsize=(10, 6))
-# 使用正则表达式提取 pts = () 内部的数值
-pattern_txt = r'txt\s*=\s*\(([^)]+)'
-pattern_pts = r'pts\s*=\s*\(([^)]+)'
-pattern_img = r'img\s*=\s*\(([^)]+)'
-color_ = ['r', 'g', 'b', 'c', 'm', 'y', 'k']
-patterns = [pattern_txt, pattern_pts, pattern_img, color_]
-j = 0
+def parse_log(log_file_path: str, metric: str = 'lorentz'):
+    with open(log_file_path, 'r', encoding='utf-8', errors='ignore') as f:
+        content = f.read()
 
-# 创建图形和轴
-fig, ax1 = plt.subplots()
+    if metric == 'lorentz':
+        pat_txt = r'txt_inLorentz\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
+        pat_pts = r'pts_inLorentz\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
+        pat_img = r'img_inLorentz\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
+    else:
+        pat_txt = r'delta_hyper-\s*txt\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
+        pat_pts = r'\|\s*pts\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
+        pat_img = r'\|\s*img\s*=\s*\(([0-9.eE+-]+)\s+([0-9.eE+-]+)\)'
 
-# 绘制第一条曲线，使用左边的Y轴
-for pattern in [pattern_txt, pattern_pts, pattern_img]:
-    matches = re.findall(pattern, log_content)
-    # 将提取的数值转换为浮点数列表
-    data = []
-    for match in matches:
-        values = list(map(float, match.split(' ')))
-        data.append(values)
+    series = {}
+    for key, pat in [('txt', pat_txt), ('pts', pat_pts), ('img', pat_img)]:
+        matches = re.findall(pat, content)
+        means = np.array([float(m[0]) for m in matches], dtype=np.float64)
+        stds = np.array([float(m[1]) for m in matches], dtype=np.float64)
+        series[key] = (means, stds)
 
-    # 提取均值和方差
-    means = [point[0] for point in data]
-    stds = [point[1] for point in data]
+    acc_matches = re.findall(r'\[Validation\]\s+EPOCH:\s*(\d+)\s+svm acc\s*=\s*([0-9.]+)', content)
+    if acc_matches:
+        acc_epochs = np.array([int(m[0]) for m in acc_matches], dtype=np.int64)
+        acc_vals = np.array([float(m[1]) for m in acc_matches], dtype=np.float64)
+    else:
+        raw_acc = re.findall(r'svm acc\s*=\s*([0-9.]+)', content)
+        acc_epochs = np.arange(len(raw_acc), dtype=np.int64)
+        acc_vals = np.array([float(v) for v in raw_acc], dtype=np.float64)
 
-    # 为每个箱线图添加误差棒，表示方差
-    for i, (mean, std_dev) in enumerate(zip(means, stds)):
-        if i == 0:
-            ax1.errorbar(i, mean, yerr=std_dev, fmt='o', capsize=5, color=color_[j], ecolor=color_[j], elinewidth=2, label=f'{patterns[j][0:3]}')
-        else:
-            ax1.errorbar(i, mean, yerr=std_dev, fmt='o', capsize=5, color=color_[j], ecolor=color_[j], elinewidth=2)
-    j += 1
+    return series, (acc_epochs, acc_vals)
 
-ax1.legend(loc='upper left')
-ax1.set_title('Boxplot with Variance as Error Bars')
-ax1.set_xlabel('Epochss')
-ax1.set_ylabel('Values')
 
-# 创建第二个Y轴，共享X轴
-ax2 = ax1.twinx()
+def main():
+    parser = argparse.ArgumentParser(description='Plot Fig. 1a/1b hyperbolicity & SVM accuracy curves from pretrain log.')
+    parser.add_argument('--log_file', type=str, required=True, help='path to pretraining log file')
+    parser.add_argument('--metric', choices=['lorentz', 'euclidean'], default='lorentz',
+                        help='hyperbolicity metric logged via --eval_hyperbolicity')
+    parser.add_argument('--title', type=str, default='Hyperbolicity Value and SVM Classification Accuracy')
+    parser.add_argument('--out_path', type=str, default='experiments/fig1_hyperbolicity_curve.png')
+    args = parser.parse_args()
 
-# 匹配 svm acc = 9.22 这样的浮点数
-pattern_acc = r'svm acc\s*=\s*(\d+\.\d+)'
-matches_acc = re.findall(pattern_acc, log_content)
-acc = [float(match) for match in matches_acc]
+    series, (acc_epochs, acc_vals) = parse_log(args.log_file, args.metric)
 
-# 绘制 acc 数据，使用右边的Y轴
-ax2.plot(range(len(acc)), acc, color='y', marker='*', label='acc')
-ax2.set_ylabel('Accuracy (%)', color='y')
-ax2.tick_params(axis='y', labelcolor='y')
-ax2.set_ylim(0, 100)  # 设置右边的 Y 轴范围为 0 到 100
+    fig, ax1 = plt.subplots(figsize=(8, 5))
+    colors = {'txt': '#d62728', 'pts': '#1f77b4', 'img': '#2ca02c'}
+    for key in ['txt', 'pts', 'img']:
+        means, stds = series[key]
+        if len(means) == 0:
+            continue
+        xs = np.arange(len(means))
+        ax1.errorbar(xs, means, yerr=stds, fmt='o-', ms=2.5, lw=1.0, capsize=2,
+                     color=colors[key], alpha=0.85, label=key)
 
-ax2.legend(loc='upper right')
+    ax1.set_xlabel('Epochs')
+    ax1.set_ylabel('Hyperbolicity (Mean with Std)')
+    ax1.set_title(args.title)
+    ax1.grid(alpha=0.25)
+    if any(len(series[k][0]) > 0 for k in series):
+        ax1.legend(loc='lower left')
 
-# 显示图表
-plt.show()
+    ax2 = ax1.twinx()
+    if len(acc_vals) > 0:
+        ax2.plot(acc_epochs, acc_vals, color='#e6ab02', marker='*', lw=1.5, ms=4, label='SVM acc')
+        ax2.legend(loc='upper right')
+    ax2.set_ylabel('SVM Accuracy (%)', color='#b8860b')
+    ax2.set_ylim(0, 100)
+
+    os.makedirs(os.path.dirname(os.path.abspath(args.out_path)), exist_ok=True)
+    plt.tight_layout()
+    plt.savefig(args.out_path, dpi=200)
+    plt.close(fig)
+    print(f'Saved curve plot to {args.out_path} (hyp points: {len(series["pts"][0])}, svm points: {len(acc_vals)})')
+
+
+if __name__ == '__main__':
+    main()
