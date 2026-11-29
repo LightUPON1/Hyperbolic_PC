@@ -133,7 +133,7 @@ def run_net(args, config, train_writer=None, val_writer=None):
         delta_hyperbolocity_img_token = []
         delta_hyperbolocity_img_feature = []
 
-        lorentz_flag_cal = False
+        lorentz_flag_cal = getattr(args, 'eval_hyperbolicity', False)
         lorentz_flag = True
         if lorentz_flag == True:
             lorentz_delta_hyperbolocity_text_token = []
@@ -176,6 +176,8 @@ def run_net(args, config, train_writer=None, val_writer=None):
                         lorentz_delta_hyperbolocity_img_token.append(delta_naive_gpu(distance_method_lorentz(img_token)).cpu())
                         lorentz_delta_hyperbolocity_img_feature.append(delta_naive_gpu(distance_method_lorentz(img_feature)).cpu())
             # print(f'runner-loss:{loss}')
+            if loss.ndim > 0:
+                loss = loss.mean()
             loss.backward()
             # try:
             #     loss.backward()
@@ -200,7 +202,7 @@ def run_net(args, config, train_writer=None, val_writer=None):
             # clip_grad_norm_
 
             for k, v in base_model.module.MAE_encoder.named_parameters():
-                if torch.isnan(v.grad).any():
+                if v.grad is not None and torch.isnan(v.grad).any():
                     print(f"NaN detected in gradient in MAE_encoder with lr:{optimizer.param_groups[0]['lr']}")
                     print(k)
 

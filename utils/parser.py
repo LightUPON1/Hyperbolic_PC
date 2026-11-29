@@ -83,6 +83,106 @@ def get_args():
     parser.add_argument(
         '--fold', type=int, default=-1)
 
+    # hyperbolic pretraining switches (for ReCon_meru)
+    hyp_group = parser.add_argument_group('hyperbolic pretraining options')
+    hyp_group.add_argument(
+        '--use_hyp_loss',
+        action='store_true',
+        default=False,
+        help='enable full hyperbolic regularization bundle (part forward + entailment + centroid)')
+    hyp_group.add_argument(
+        '--use_part_forward',
+        action='store_true',
+        default=False,
+        help='enable dual whole->part forward pass and part text alignment (csc_text_part)')
+    hyp_group.add_argument(
+        '--no_part_forward',
+        action='store_true',
+        default=False,
+        help='disable dual whole->part forward pass (overrides --use_hyp_loss)')
+    hyp_group.add_argument(
+        '--use_entail_loss',
+        action='store_true',
+        default=False,
+        help='enable hyperbolic entailment cone loss (cal_entail_loss)')
+    hyp_group.add_argument(
+        '--no_entail_loss',
+        action='store_true',
+        default=False,
+        help='disable hyperbolic entailment cone loss (overrides --use_hyp_loss)')
+    hyp_group.add_argument(
+        '--entail_source',
+        choices=['token', 'feature'],
+        default='token',
+        help='source embeddings for entailment loss: student token or frozen MERU feature')
+    hyp_group.add_argument(
+        '--entail_weight',
+        type=float,
+        default=0.1,
+        help='weight multiplier for entailment_loss')
+    hyp_group.add_argument(
+        '--use_centroid_loss',
+        action='store_true',
+        default=False,
+        help='enable Einstein midpoint centroid regularization (cetroid_loss)')
+    hyp_group.add_argument(
+        '--no_centroid_loss',
+        action='store_true',
+        default=False,
+        help='disable centroid regularization (overrides --use_hyp_loss)')
+    hyp_group.add_argument(
+        '--centroid_weight',
+        type=float,
+        default=0.001,
+        help='weight multiplier for cetroid_loss')
+    hyp_group.add_argument(
+        '--centroid_scale',
+        type=float,
+        nargs=3,
+        default=[1.0, 1.2, 2.0],
+        metavar=('INSIDE', 'MID', 'OUTSIDE'),
+        help='three acosh(scale / curv) radius targets for text, point cloud, and image centroids')
+    hyp_group.add_argument(
+        '--use_orth_loss',
+        action='store_true',
+        default=False,
+        help='enable orthogonal centroid regularization (cal_orthogonal_loss)')
+    hyp_group.add_argument(
+        '--orth_weight',
+        type=float,
+        default=0.001,
+        help='weight multiplier for orth_loss')
+    hyp_group.add_argument(
+        '--use_contrast_gap_loss',
+        action='store_true',
+        default=False,
+        help='enable exterior-angle modality gap contrastive loss (cal_contrast_with_gap_loss)')
+    hyp_group.add_argument(
+        '--contrast_gap_weight',
+        type=float,
+        default=0.0001,
+        help='weight multiplier for contrast_with_gap loss')
+    hyp_group.add_argument(
+        '--use_nltk_loss',
+        action='store_true',
+        default=False,
+        help='enable WordNet path similarity loss (cal_nltk_loss)')
+    hyp_group.add_argument(
+        '--nltk_weight',
+        type=float,
+        default=0.00001,
+        help='weight multiplier for nltk loss')
+    hyp_group.add_argument(
+        '--auto_weight',
+        choices=['none', 'awl', 'uncertainty'],
+        default='none',
+        help='multi-task loss aggregation: none (sum), awl (AutomaticWeightedLoss), or uncertainty (calculate_total_loss)')
+    hyp_group.add_argument(
+        '--eval_hyperbolicity',
+        action='store_true',
+        default=False,
+        help='compute and log Euclidean/Lorentz delta-hyperbolicity every epoch during pretraining')
+
     args = parser.parse_args()
 
     if args.test and args.resume:

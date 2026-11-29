@@ -43,6 +43,43 @@ def main():
             val_writer = None
     # config
     config = get_config(args, logger=logger)
+    # inject CLI hyperbolic pretraining switches into config.model (for ReCon_meru)
+    if hasattr(config, 'model') and config.model.get('NAME') == 'ReCon_meru':
+        use_part = bool(config.model.get('use_part_forward', False))
+        use_entail = bool(config.model.get('use_entail_loss', False))
+        use_centroid = bool(config.model.get('use_centroid_loss', False))
+        if args.use_hyp_loss:
+            use_part = True
+            use_entail = True
+            use_centroid = True
+        if args.use_part_forward:
+            use_part = True
+        if args.no_part_forward:
+            use_part = False
+        if args.use_entail_loss:
+            use_entail = True
+        if args.no_entail_loss:
+            use_entail = False
+        if args.use_centroid_loss:
+            use_centroid = True
+        if args.no_centroid_loss:
+            use_centroid = False
+
+        config.model.use_part_forward = use_part
+        config.model.use_entail_loss = use_entail
+        config.model.entail_source = args.entail_source
+        config.model.entail_weight = args.entail_weight
+        config.model.use_centroid_loss = use_centroid
+        config.model.centroid_weight = args.centroid_weight
+        config.model.centroid_scale = list(args.centroid_scale)
+        config.model.use_orth_loss = bool(config.model.get('use_orth_loss', False)) or args.use_orth_loss
+        config.model.orth_weight = args.orth_weight
+        config.model.use_contrast_gap_loss = bool(config.model.get('use_contrast_gap_loss', False)) or args.use_contrast_gap_loss
+        config.model.contrast_gap_weight = args.contrast_gap_weight
+        config.model.use_nltk_loss = bool(config.model.get('use_nltk_loss', False)) or args.use_nltk_loss
+        config.model.nltk_weight = args.nltk_weight
+        if args.auto_weight != 'none' or 'auto_weight' not in config.model:
+            config.model.auto_weight = args.auto_weight
     # batch size
     if args.distributed:
         assert config.total_bs % world_size == 0

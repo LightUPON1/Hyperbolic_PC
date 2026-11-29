@@ -401,11 +401,48 @@ class ReCon_meru(nn.Module):
                          ]
         self.template_last = ['.', ' with white background.', ' with black context.']
         self.ntlk_dict = dict()
-        # self.awl = AutomaticWeightedLoss(5)  # we have 2 losses
+        # hyperbolic pretraining switches (configured via CLI or YAML)
+        self.use_part_forward = bool(config.get('use_part_forward', False))
+        self.use_entail_loss = bool(config.get('use_entail_loss', False))
+        self.entail_source = config.get('entail_source', 'token')
+        self.entail_weight = float(config.get('entail_weight', 0.1))
+        self.use_centroid_loss = bool(config.get('use_centroid_loss', False))
+        self.centroid_weight = float(config.get('centroid_weight', 0.001))
+        self.centroid_scale = list(config.get('centroid_scale', [1.0, 1.2, 2.0]))
+        self.use_orth_loss = bool(config.get('use_orth_loss', False))
+        self.orth_weight = float(config.get('orth_weight', 0.001))
+        self.use_contrast_gap_loss = bool(config.get('use_contrast_gap_loss', False))
+        self.contrast_gap_weight = float(config.get('contrast_gap_weight', 0.0001))
+        self.use_nltk_loss = bool(config.get('use_nltk_loss', False))
+        self.nltk_weight = float(config.get('nltk_weight', 0.00001))
+        self.auto_weight = config.get('auto_weight', 'none')
+
+        num_active_losses = (
+            1  # mdm
+            + int(self.csc_img)
+            + int(self.csc_text)
+            + int(self.use_part_forward and self.csc_text)
+            + int(self.use_entail_loss)
+            + int(self.use_centroid_loss)
+            + int(self.use_orth_loss)
+            + int(self.use_contrast_gap_loss)
+            + int(self.use_nltk_loss)
+        )
+        self.awl = AutomaticWeightedLoss(num_active_losses) if self.auto_weight == 'awl' else None
         self.uncertainty = nn.Parameter(
-            torch.ones(7), requires_grad=True
+            torch.ones(7), requires_grad=(self.auto_weight == 'uncertainty')
         )
         self.logit_scale = nn.Parameter(torch.tensor(1 / 0.07).log())
+        print_log(
+            f'[ReCon_meru] Hyp switches | part_forward={self.use_part_forward}, '
+            f'entail={self.use_entail_loss} (src={self.entail_source}, w={self.entail_weight}), '
+            f'centroid={self.use_centroid_loss} (w={self.centroid_weight}, scale={self.centroid_scale}), '
+            f'orth={self.use_orth_loss} (w={self.orth_weight}), '
+            f'contrast_gap={self.use_contrast_gap_loss} (w={self.contrast_gap_weight}), '
+            f'nltk={self.use_nltk_loss} (w={self.nltk_weight}), '
+            f'auto_weight={self.auto_weight}',
+            logger='ReCon'
+        )
 
     def encode_image(self, images: torch.Tensor):
         self.register_buffer("pixel_mean", torch.tensor(MERU_pretrained_model.pixel_mean).view(-1, 1, 1))
@@ -507,7 +544,7 @@ class ReCon_meru(nn.Module):
 
 
     def forward_features(self, pts, neighborhood, center, mask_config_block):
-        global_token, mask = self.MAE_encoder(pts, neighborhood, center, mask_config_block)
+        global_token, mask = self.MAE_encoder(pts, neighborhood, center, mask_config_block=mask_config_block)
         cls_token, img_token, text_token, x_vis = global_token[:, 0], global_token[:, 1], global_token[:, 2], global_token[:, 3:]
         # generated_points, gt_points, global_token = self.model(pts)
         if mask_config_block == False:
@@ -557,11 +594,16 @@ class ReCon_meru(nn.Module):
         # gt_points = neighborhood[mask].reshape(B * M, -1, 3)
 
         ### mask_config_block=True--the mask config wont work, hence no mask
-        # img_token, text_token, x_full, _, _ = self.forward_features(pts, neighborhood, center, mask_config_block=True)
-        img_token, text_token, x_full,gt_points, rebuild_points = self.forward_features(pts, neighborhood, center, mask_config_block=False)
-        # img_token_part, text_token_part, x_part, gt_points, rebuild_points = self.forward_features(pts, neighborhood, center, mask_config_block=False)
-        for token_part in [img_token, text_token, x_full, gt_points, rebuild_points]:
-        # for token_part in [img_token, text_token, x_full, img_token_part, text_token_pa1rt, x_part, gt_points, rebuild_points]:
+        img_token_part = text_token_part = x_part = None
+        text_feature_part = pos_mu_hyperbolic = None
+        if self.use_part_forward:
+            img_token, text_token, x_full, _, _ = self.forward_features(pts, neighborhood, center, mask_config_block=True)
+            img_token_part, text_token_part, x_part, gt_points, rebuild_points = self.forward_features(pts, neighborhood, center, mask_config_block=False)
+            check_tokens = [img_token, text_token, x_full, img_token_part, text_token_part, x_part, gt_points, rebuild_points]
+        else:
+            img_token, text_token, x_full, gt_points, rebuild_points = self.forward_features(pts, neighborhood, center, mask_config_block=False)
+            check_tokens = [img_token, text_token, x_full, gt_points, rebuild_points]
+        for token_part in check_tokens:
             if torch.isnan(token_part).any():
                 print(f'NaN detected in token')
 
@@ -615,105 +657,71 @@ class ReCon_meru(nn.Module):
         with torch.autocast(self.visual_alpha.device.type, dtype=torch.float32, enabled = True):
             x_full_hyperbolic = L.exp_map0(x_full_hyperbolic, self.curv.exp())
 
-        # full_size = neighborhood.shape[1]
-        # pos_neighborhood, pos_center = neighborhood[:, 0:full_size//2, :], center[:, 0:full_size//2, :]
-        # _, _, text_token_part, pos_vis, _ = self.MAE_encoder(pts, pos_neighborhood, pos_center)
-        # pos_mu = torch.cat([pos_vis,  self.mask_token.clone().expand(B, pos_vis.shape[1], -1)], dim=1)
-        # pos_mu_hyperbolic = self.pts_proj(pos_mu.mean(1))
+        if self.use_part_forward:
+            if self.csc_text:
+                text_feature_part = self.encode_text_part(text)
+                text_token_part = self.text_proj(text_token_part)
+                text_token_part = text_token_part * self.textual_alpha.exp()
+                with torch.autocast(self.textual_alpha.device.type, dtype=torch.float32, enabled=True):
+                    text_token_part = L.exp_map0(text_token_part, _curv)
+                losses['csc_text_part'] = self.csc_loss(text_feature_part, text_token_part).mean()
 
-        # if self.csc_text:
-        #     text_feature_part = self.encode_text_part(text)
-        #     text_token_part = self.text_proj(text_token_part)
-        #     # text_token_part = F.normalize(text_token_part, dim=-1)
-        #     text_token_part = text_token_part * self.textual_alpha.exp()
-        #     with torch.autocast(self.textual_alpha.device.type, dtype=torch.float32, enabled = True):
-        #         text_token_part = L.exp_map0(text_token_part, self.curv.exp())
-        #     losses['csc_text_part'] = self.csc_loss(text_feature_part, text_token_part).mean()
+            x_part = x_part.mean(1)
+            pos_mu_hyperbolic = self.pts_proj(x_part)
+            pos_mu_hyperbolic = pos_mu_hyperbolic * self.pts_alpha.exp()
+            with torch.autocast(self.visual_alpha.device.type, dtype=torch.float32, enabled=True):
+                pos_mu_hyperbolic = L.exp_map0(pos_mu_hyperbolic, _curv)
 
-        # # x_part = misc.fps(x_part.contiguous(), 1)
-        # x_part = x_part.mean(1)
-        # pos_mu_hyperbolic = self.pts_proj(x_part)
-        # pos_mu_hyperbolic = pos_mu_hyperbolic * self.pts_alpha.exp()
-        # with torch.autocast(self.visual_alpha.device.type, dtype=torch.float32, enabled = True):
-        #     pos_mu_hyperbolic = L.exp_map0(pos_mu_hyperbolic, self.curv.exp())
-        # pos_mu_hyperbolic = self.mid_point(pos_mu_hyperbolic, self.curv.exp())
+        if self.use_entail_loss:
+            if self.entail_source == 'feature':
+                ent_txt, ent_txt_part, ent_img = text_feature, text_feature_part, img_feature
+            else:
+                ent_txt, ent_txt_part, ent_img = text_token, text_token_part, img_token
+            losses = self.cal_entail_loss(
+                ent_txt, ent_txt_part, ent_img, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv
+            )
+            losses['entailment_loss'] = losses['entailment_loss'] * self.entail_weight
 
+        if self.use_nltk_loss:
+            losses = self.cal_nltk_loss(text, text_token, img_token, x_full_hyperbolic, losses, _curv)
+            losses['nltk'] = losses['nltk'] * self.nltk_weight
 
-        # # Compute logits for contrastive loss.
-        # # pts_logits = -L.pairwise_dist(x_full_hyperbolic, text_token, _curv)
-        # # text_logits = -L.pairwise_dist(text_token, x_full_hyperbolic, _curv)
-        # # targets = torch.arange(B, device=pts_logits.device)
-        # # self.logit_scale.data = torch.clamp(self.logit_scale.data, max=4.6052)
-        # # _scale = self.logit_scale.exp()
-        # # losses['contrastive_loss'] = 0.5 * (
-        # #         nn.functional.cross_entropy(_scale * pts_logits, targets)
-        # #         + nn.functional.cross_entropy(_scale * text_logits, targets)
-        # # )
+        if self.use_contrast_gap_loss:
+            losses = self.cal_contrast_with_gap_loss(
+                text_token, img_token, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv
+            )
+            losses['contrast_with_gap'] = losses['contrast_with_gap'] * self.contrast_gap_weight
 
+        if self.use_centroid_loss:
+            s_in, s_mid, s_out = self.centroid_scale
+            centroid_inside = (1.0 / torch.sqrt(_curv)) * torch.acosh(torch.clamp(s_in / _curv, min=1.0 + 1e-6))
+            centroid_mid = (1.0 / torch.sqrt(_curv)) * torch.acosh(torch.clamp(s_mid / _curv, min=1.0 + 1e-6))
+            centroid_outside = (1.0 / torch.sqrt(_curv)) * torch.acosh(torch.clamp(s_out / _curv, min=1.0 + 1e-6))
+            if torch.isnan(centroid_inside) or torch.isnan(centroid_outside) or torch.isnan(centroid_mid):
+                print('NaN detected')
+            if torch.isinf(centroid_mid) or torch.isinf(centroid_inside) or torch.isinf(centroid_outside):
+                print('Inf detected')
+            losses['cetroid_loss'] = (
+                (L.refined_einstein_midpoint(text_token, _curv) - centroid_inside).norm()
+                + (L.refined_einstein_midpoint(x_full_hyperbolic, _curv) - centroid_mid).norm()
+                + (L.refined_einstein_midpoint(img_token, _curv) - centroid_outside).norm()
+            ) * self.centroid_weight
 
-        # losses = self.cal_entail_loss(text_feature, text_feature_part, img_feature, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv)
-        # losses = self.cal_entail_loss(text_token, text_token_part, img_token, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv)
-        # losses['entailment_loss'] *= 0.001
-        # losses['entailment_loss'] *= 0.1
-
-        # losses = self.cal_nltk_loss(text, text_token, img_token, x_full_hyperbolic, losses, _curv)
-        # losses['nltk'] *= 0.00001
-
-        # losses = self.cal_contrast_with_gap_loss(text_token, img_token, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv)
-        # losses['contrast_with_gap'] *= 0.0001
-
-        # # losses['cetroid_loss'] = (L.pairwise_dist(x_full_hyperbolic, text_token, _curv).mean().norm(2) - L.pairwise_dist(img_token, x_full_hyperbolic, _curv).mean().norm(2)).norm(2)
-        # centroid_inside = 1/torch.sqrt(_curv)*torch.acosh(1/_curv)
-        # centroid_mid = 1/torch.sqrt(_curv)*torch.acosh(1.2/_curv)
-        # centroid_outside = 1/torch.sqrt(_curv)*torch.acosh(2/_curv)
-        # # centroid_inside = 1/torch.sqrt(_curv)*torch.acosh(1/_curv)
-        # # centroid_mid = 1/torch.sqrt(_curv)*torch.acosh(1.05/_curv)
-        # # centroid_outside = 1/torch.sqrt(_curv)*torch.acosh(1.1/_curv)
-        # if torch.isnan(centroid_inside) or torch.isnan(centroid_outside) or torch.isnan(centroid_mid):
-        #     print('NaN detected')
-        # if torch.isinf(centroid_mid) or torch.isinf(centroid_inside) or torch.isinf(centroid_outside):
-        #     print('Inf detected')
-        # losses['cetroid_loss'] = ((L.refined_einstein_midpoint(text_token, _curv) - centroid_inside).norm()
-        #                           + (L.refined_einstein_midpoint(x_full_hyperbolic, _curv) - centroid_mid).norm()
-        #                           + (L.refined_einstein_midpoint(img_token, _curv) - centroid_outside).norm())
-        # losses['cetroid_loss'] *= 0.001
-        #
-        # losses['orth_loss'] = sum(self.cal_orthogonal_loss(text_token, x_full_hyperbolic, img_token, _curv))
-        # losses['orth_loss'] *= 0.001
+        if self.use_orth_loss:
+            losses['orth_loss'] = (
+                sum(self.cal_orthogonal_loss(text_token, x_full_hyperbolic, img_token, _curv)) * self.orth_weight
+            )
 
         for loss_i in losses:
             if torch.isnan(losses[loss_i]):
                 print(f'NaN detected in {loss_i}')
 
-        # mar_par, data, n_points = get_children_np(pts.permute(0, 2, 1), kmin=800, kmax=1024)  # 800-1024
-        # mar, pos_data, _ = get_children_np(data, starting=n_points, kmin=200, kmax=600, k=384)  # 50-600
-        # pos_neighborhood, pos_center = self.pos_group_divider(pos_data.permute(0, 2, 1).contiguous())
-
-        # pn, posn, pd, nd, t_loss, h_loss = hype_triplet_losses(x_full_hyperbolic, pos_mu_hyperbolic, hier_margin=mar, contr_margin=4, ball_dim=512)
-        # losses['ht_loss'] = 0.01 * t_loss + 0.01 * h_loss
-        # print(f'loss:{losses}')
-
-        # select = torch.zeros([B, B], dtype=torch.uint8).to(img_token.device)
-        # simi_pts = torch.zeros([B, B]).to(img_token.device)
-        # index_sum = 0
-        # for i in range(B):
-        #     for j in range(B):
-        #         if text[i] == text[j]:
-        #             index_sum += 1
-        #             if index_sum == 1:
-        #                 sum_hyper = x_full_hyperbolic[i] + x_full_hyperbolic[j]
-        #             else:
-        #                 sum_hyper += x_full_hyperbolic[i] + x_full_hyperbolic[j]
-        # sum_hyper = sum_hyper/2
-        # mean = torch.mean(sum_hyper, dim=0)
-        # losses['variance'] = torch.mean((sum_hyper - mean) ** 2, dim=0)
-        # losses['variance'] *= 0.01
-        #             select[i, j] = 1
-        #         simi_pts[i, j] = L.pairwise_dist(x_full_hyperbolic[i], x_full_hyperbolic[j])+L.pairwise_dist(text_token[i], text_token[j])
-
-        loss = sum(losses.values())
-        # loss = self.awl(losses)
-        # loss = self.calculate_total_loss(losses)
+        if self.auto_weight == 'awl':
+            loss = self.awl(losses)
+        elif self.auto_weight == 'uncertainty':
+            loss = self.calculate_total_loss(losses)
+        else:
+            loss = sum(losses.values())
         return loss, [text_token, text_feature, x_full_hyperbolic, img_token, img_feature]
 
     def mid_point(self, x, c) -> torch.Tensor:
@@ -779,30 +787,16 @@ class ReCon_meru(nn.Module):
     def cal_entail_loss(self, text_token, text_token_part, img_token, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv):
         _aperture_pts = L.half_aperture(x_full_hyperbolic, _curv)
         _aperture_txt = L.half_aperture(text_token, _curv)
-        _aperture_txt_part = L.half_aperture(text_token_part, _curv)
-        # # 0
-        # _angle_txt_img = L.exterior_angle(text_token, img_token, _curv)
-        # losses['entailment_loss'] = torch.clamp(_angle_txt_img - _aperture_txt, min=0).mean()
-        # 1
+        # 1. Text -> Point Cloud (whole)
         _angle_txt_pts = L.exterior_angle(text_token, x_full_hyperbolic, _curv)
         losses['entailment_loss'] = torch.clamp(_angle_txt_pts - _aperture_txt, min=0).mean()
-        # 2
+        # 2. Point Cloud (whole) -> Image
         _angle_pts_img = L.exterior_angle(x_full_hyperbolic, img_token, _curv)
-        losses['entailment_loss'] += torch.clamp(_angle_pts_img - _aperture_pts, min=0).mean() # svm acc = 91.1264 / 87.8039 / 89.7893
-        # 3
-        _angle_pts_part = L.exterior_angle(x_full_hyperbolic, pos_mu_hyperbolic, _curv)
-        losses['entailment_loss'] += torch.clamp(_angle_pts_part - _aperture_pts, min=0).mean()
-        # 4
-        # _angle_txt_pts_part = L.exterior_angle(text_token_part, pos_mu_hyperbolic, _curv)
-        # losses['entailment_loss'] += torch.clamp(_angle_txt_pts_part - _aperture_txt_part, min=0).mean()
-        # 5
-        # _anglet_txt_part = L.exterior_angle(text_token, text_token_part, _curv)
-        # losses['entailment_loss'] += torch.clamp(_anglet_txt_part - _aperture_txt, min=0).mean()
-
-        # 20241013: exterior angle_txt_pts > .._pts_img --> max(pts_img - txt_pts < 0, 0)=0
-        # losses['entailment_loss'] += torch.clamp(_angle_pts_img - _angle_txt_pts, min=0).mean()
-        # https://github.com/facebookresearch/poincare-embeddings/blob/main/hype/energy_function.py#L56
-        # https://github.com/facebookresearch/poincare-embeddings/blob/b1364a1c19a6ab28256c8c11c1b1064a1038b762/hype/hypernymy_eval.py#L56
+        losses['entailment_loss'] = losses['entailment_loss'] + torch.clamp(_angle_pts_img - _aperture_pts, min=0).mean()
+        # 3. Point Cloud (whole) -> Point Cloud (part)
+        if pos_mu_hyperbolic is not None:
+            _angle_pts_part = L.exterior_angle(x_full_hyperbolic, pos_mu_hyperbolic, _curv)
+            losses['entailment_loss'] = losses['entailment_loss'] + torch.clamp(_angle_pts_part - _aperture_pts, min=0).mean()
         return losses
 
     def cal_contrast_with_gap_loss(self, text_token, img_token, x_full_hyperbolic, pos_mu_hyperbolic, losses, _curv):
