@@ -136,12 +136,46 @@ def get_args():
         default=0.001,
         help='weight multiplier for cetroid_loss')
     hyp_group.add_argument(
+        '--centroid_mode',
+        choices=['legacy', 'fixed', 'adaptive', 'mean_radius'],
+        default='legacy',
+        help='centroid regularization formulation: legacy (original code), '
+             'fixed (Lorentz centroid + geodesic radius targets in centroid_scale), '
+             'adaptive (Lorentz centroid anchored to frozen MERU teacher centroids), '
+             'mean_radius (batch mean origin distance anchored to frozen MERU teacher)')
+    hyp_group.add_argument(
+        '--centroid_mid_ratio',
+        type=float,
+        default=0.5,
+        help='interpolation ratio in (0, 1) between text and image targets for point clouds in adaptive/mean_radius mode')
+    hyp_group.add_argument(
         '--centroid_scale',
         type=float,
         nargs=3,
         default=[1.0, 1.2, 2.0],
         metavar=('INSIDE', 'MID', 'OUTSIDE'),
-        help='three acosh(scale / curv) radius targets for text, point cloud, and image centroids')
+        help='three target parameters for text, point cloud, and image centroids '
+             '(acosh(scale / curv) inputs in legacy mode; direct geodesic radii in fixed mode)')
+    hyp_group.add_argument(
+        '--fast_teacher',
+        action='store_true',
+        default=False,
+        help='run frozen MERU image/text teacher under no_grad + FP16 autocast (exp_map0 stays FP32)')
+    hyp_group.add_argument(
+        '--amp',
+        action='store_true',
+        default=False,
+        help='enable BF16 autocast for student backbone during pretraining (Chamfer & hyperbolic ops stay FP32)')
+    hyp_group.add_argument(
+        '--validate',
+        choices=['svm', 'zeroshot', 'none'],
+        default=None,
+        help='override config.validate during pretraining')
+    hyp_group.add_argument(
+        '--max_epoch',
+        type=int,
+        default=None,
+        help='override config.max_epoch (and CosLR scheduler epochs) during pretraining')
     hyp_group.add_argument(
         '--use_orth_loss',
         action='store_true',

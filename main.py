@@ -71,7 +71,10 @@ def main():
         config.model.entail_weight = args.entail_weight
         config.model.use_centroid_loss = use_centroid
         config.model.centroid_weight = args.centroid_weight
+        config.model.centroid_mode = args.centroid_mode
+        config.model.centroid_mid_ratio = args.centroid_mid_ratio
         config.model.centroid_scale = list(args.centroid_scale)
+        config.model.fast_teacher = bool(config.model.get('fast_teacher', False)) or args.fast_teacher
         config.model.use_orth_loss = bool(config.model.get('use_orth_loss', False)) or args.use_orth_loss
         config.model.orth_weight = args.orth_weight
         config.model.use_contrast_gap_loss = bool(config.model.get('use_contrast_gap_loss', False)) or args.use_contrast_gap_loss
@@ -80,6 +83,12 @@ def main():
         config.model.nltk_weight = args.nltk_weight
         if args.auto_weight != 'none' or 'auto_weight' not in config.model:
             config.model.auto_weight = args.auto_weight
+    if getattr(args, 'validate', None) is not None:
+        config.validate = args.validate
+    if getattr(args, 'max_epoch', None) is not None:
+        config.max_epoch = args.max_epoch
+        if hasattr(config, 'scheduler') and hasattr(config.scheduler, 'kwargs') and 'epochs' in config.scheduler.kwargs:
+            config.scheduler.kwargs.epochs = args.max_epoch
     # batch size
     if args.distributed:
         assert config.total_bs % world_size == 0

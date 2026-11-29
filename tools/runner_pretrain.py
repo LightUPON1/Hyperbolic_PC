@@ -120,6 +120,9 @@ def run_net(args, config, train_writer=None, val_writer=None):
         batch_time = AverageMeter()
         data_time = AverageMeter()
         losses = AverageMeter(['Loss'])
+        sub_loss_sums = {}
+        sub_loss_count = 0
+        amp_enabled = getattr(args, 'amp', False)
 
         num_iter = 0
 
@@ -154,8 +157,14 @@ def run_net(args, config, train_writer=None, val_writer=None):
             assert points.size(1) == npoints
             points = train_transforms(points)
             img = img.cuda() # bs, 3, 224*224
-            # with torch.cuda.amp.autocast():
-            loss, features_tokens = base_model(points, img, text)
+            with torch.cuda.amp.autocast(enabled=amp_enabled, dtype=torch.bfloat16):
+                loss, features_tokens = base_model(points, img, text)
+            raw_model = base_model.module if hasattr(base_model, 'module') else base_model
+            last_sub = getattr(raw_model, 'last_loss_dict', None)
+            if last_sub:
+                for k, v in last_sub.items():
+                    sub_loss_sums[k] = sub_loss_sums.get(k, 0.0) + v
+                sub_loss_count += 1
 
             text_token, text_feature, x_full_hyperbolic, img_token, img_feature = features_tokens
 
@@ -246,11 +255,20 @@ def run_net(args, config, train_writer=None, val_writer=None):
 
         if train_writer is not None:
             train_writer.add_scalar('Loss/Epoch/Loss_1', losses.avg(0), epoch)
+            if sub_loss_count > 0:
+                for k, v in sub_loss_sums.items():
+                    train_writer.add_scalar(f'Loss/Epoch/{k}', v / sub_loss_count, epoch)
+
+        sub_loss_str = ''
+        if sub_loss_count > 0:
+            sub_loss_str = ' | ' + ' '.join(
+                f'{k}={v / sub_loss_count:.5f}' for k, v in sub_loss_sums.items()
+            )
 
         if lorentz_flag_cal == False:
-            print_log('[Training] EPOCH: %d EpochTime = %.3f (s) Losses = %s lr = %.6f' %
+            print_log('[Training] EPOCH: %d EpochTime = %.3f (s) Losses = %s lr = %.6f%s' %
                       (epoch, epoch_end_time - epoch_start_time, ['%.4f' % l for l in losses.avg()],
-                       optimizer.param_groups[0]['lr']), logger=logger)
+                       optimizer.param_groups[0]['lr'], sub_loss_str), logger=logger)
         else:
             delta_hyperbolocity=[]
             delta_hyperbolocity.append([np.mean(delta_hyperbolocity_text_token), np.std(delta_hyperbolocity_text_token)])

@@ -490,6 +490,55 @@ def refined_einstein_midpoint(x, c=1.0):
     return midpoint
 
 
+def lorentz_centroid(x: Tensor, curv: float | Tensor = 1.0, eps: float = 1e-8) -> Tensor:
+    """
+    Compute the exact Einstein midpoint (Lorentz centroid) on the hyperboloid
+    of curvature `-curv`.
+
+    Algebraically identical to projecting onto the Klein ball of radius
+    `1 / sqrt(curv)` via `k_i = x_i / (sqrt(curv) * x_time_i)`, weighting by
+    Lorentz factors `gamma_i = 1 / sqrt(1 - curv * ||k_i||^2) = sqrt(curv) * x_time_i`,
+    and projecting back onto the hyperboloid.
+
+    Args:
+        x: Tensor of shape `(B, D)` giving space components of hyperboloid points.
+        curv: Positive scalar denoting negative hyperboloid curvature `-curv`.
+        eps: Numerical stability clamp for the Minkowski norm squared.
+
+    Returns:
+        Tensor of shape `(D,)` giving space components of the manifold centroid.
+    """
+    x_d = x.double()
+    c = torch.as_tensor(curv, dtype=torch.float64, device=x_d.device)
+    x_time = torch.sqrt(1.0 / c + torch.sum(x_d ** 2, dim=-1, keepdim=True))
+    mean_space = x_d.mean(dim=0)
+    mean_time = x_time.mean(dim=0)
+    minkowski_sq = torch.clamp(mean_time ** 2 - torch.sum(mean_space ** 2), min=eps)
+    return (mean_space / torch.sqrt(c * minkowski_sq)).float()
+
+
+def dist_to_origin(x: Tensor, curv: float | Tensor = 1.0, eps: float = 1e-12) -> Tensor:
+    """
+    Compute geodesic distance from the hyperboloid origin O = [0, 1/sqrt(c)]
+    to points `x` (given by their space components):
+        d_L(O, x) = (1 / sqrt(c)) * acosh(sqrt(1 + c * ||x_space||^2))
+                  = (1 / sqrt(c)) * asinh(sqrt(c) * ||x_space||)
+
+    Args:
+        x: Tensor of shape `(..., D)` giving space components on the hyperboloid.
+        curv: Positive scalar denoting negative hyperboloid curvature `-curv`.
+        eps: Small positive constant to keep gradient smooth at x = 0.
+
+    Returns:
+        Tensor of shape `(...,)` giving geodesic distances to the origin.
+    """
+    x_f = x.float()
+    c = torch.as_tensor(curv, dtype=x_f.dtype, device=x_f.device)
+    sqrt_c = torch.sqrt(c)
+    x_norm = torch.sqrt(torch.sum(x_f ** 2, dim=-1) + eps)
+    return torch.asinh(sqrt_c * x_norm) / sqrt_c
+
+
 ## https://github.com/MySong7NLPer/HyperSiameseNet/blob/113774a865c82344f5c82ad81461323a6be78ff0/model.py#L81
 # eps = {torch.float32: 4e-3, torch.float64: 1e-5}
 # min_norm = 1e-15
