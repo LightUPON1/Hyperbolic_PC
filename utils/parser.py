@@ -123,7 +123,7 @@ def get_args():
     hyp_group.add_argument(
         '--entail_weight',
         type=float,
-        default=0.1,
+        default=0.001,
         help='weight multiplier for entailment_loss')
     hyp_group.add_argument(
         '--use_centroid_loss',

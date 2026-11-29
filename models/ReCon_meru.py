@@ -405,7 +405,7 @@ class ReCon_meru(nn.Module):
         self.use_part_forward = bool(config.get('use_part_forward', False))
         self.use_entail_loss = bool(config.get('use_entail_loss', False))
         self.entail_source = config.get('entail_source', 'token')
-        self.entail_weight = float(config.get('entail_weight', 0.1))
+        self.entail_weight = float(config.get('entail_weight', 0.001))
         self.use_centroid_loss = bool(config.get('use_centroid_loss', False))
         self.centroid_weight = float(config.get('centroid_weight', 0.001))
         self.centroid_mode = config.get('centroid_mode', 'legacy')
