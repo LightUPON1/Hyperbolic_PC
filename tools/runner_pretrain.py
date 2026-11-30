@@ -56,8 +56,11 @@ def run_net(args, config, train_writer=None, val_writer=None):
     train_sampler, train_dataloader = builder.dataset_builder(args, config.dataset.train)
     if config.validate != "none":
         print_log("Load extra data to validate ...")
-        (_, extra_train_dataloader), (_, extra_test_dataloader) = builder.dataset_builder(args, config.dataset.extra_train), \
-                                      builder.dataset_builder(args, config.dataset.extra_val)
+        val_workers = min(int(args.num_workers), 4)
+        (_, extra_train_dataloader) = builder.dataset_builder(
+            args, config.dataset.extra_train, persistent_workers=False, num_workers=val_workers)
+        (_, extra_test_dataloader) = builder.dataset_builder(
+            args, config.dataset.extra_val, persistent_workers=False, num_workers=val_workers)
 
     # build model
     base_model = builder.model_builder(config.model)

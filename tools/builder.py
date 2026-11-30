@@ -12,17 +12,21 @@ from utils.misc import *
 from timm.scheduler import CosineLRScheduler
 
 
-def dataset_builder(args, config):
+def dataset_builder(args, config, persistent_workers=None, num_workers=None):
     dataset = build_dataset_from_cfg(config._base_, config.others)
     shuffle = config.others.subset == 'train'
-    num_w = int(args.num_workers)
+    num_w = int(args.num_workers) if num_workers is None else int(num_workers)
+    if persistent_workers is None:
+        use_persistent = (num_w > 0 and config.others.subset == 'train')
+    else:
+        use_persistent = bool(persistent_workers) and (num_w > 0)
     if args.distributed:
         sampler = torch.utils.data.distributed.DistributedSampler(dataset, shuffle=shuffle)
         dataloader = torch.utils.data.DataLoader(dataset, batch_size=config.others.bs,
                                                  num_workers=num_w,
                                                  drop_last=config.others.subset == 'train',
                                                  pin_memory=True,
-                                                 persistent_workers=(num_w > 0),
+                                                 persistent_workers=use_persistent,
                                                  # worker_init_fn=worker_init_fn,
                                                  sampler=sampler)
     else:
@@ -33,7 +37,7 @@ def dataset_builder(args, config):
                                                  drop_last=config.others.subset == 'train',
                                                  num_workers=num_w,
                                                  pin_memory=True,
-                                                 persistent_workers=(num_w > 0),
+                                                 persistent_workers=use_persistent,
                                                  # worker_init_fn=worker_init_fn
                                                  )
     return sampler, dataloader
