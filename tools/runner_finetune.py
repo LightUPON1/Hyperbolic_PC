@@ -199,7 +199,8 @@ def run_net(args, config, train_writer=None, val_writer=None):
                 print_log(
                     "--------------------------------------------------------------------------------------------",
                     logger=logger)
-        builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args, logger=logger)
+        if epoch % 10 == 0 or epoch == config.max_epoch:
+            builder.save_checkpoint(base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args, logger=logger)
     if train_writer is not None:
         train_writer.close()
     if val_writer is not None:

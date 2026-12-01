@@ -123,6 +123,12 @@ def main():
             cfg_m.model.fast_teacher = True
             cfg_m.model.use_part_forward = bool(args.eval_part)
             m = builder.model_builder(cfg_m.model).cuda().eval()
+            # Clone scalar parameters that wrap shared MERU_pretrained_model tensors so
+            # loading multiple checkpoints in one process cannot overwrite earlier models.
+            for pname in ('curv', 'visual_alpha', 'textual_alpha', 'pts_alpha'):
+                if hasattr(m, pname):
+                    p = getattr(m, pname)
+                    setattr(m, pname, torch.nn.Parameter(p.detach().clone(), requires_grad=False))
             load_ckpt(m, ckpt_path)
             curv = float(m.curv.exp().item())
         else:
