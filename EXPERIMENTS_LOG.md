@@ -3,8 +3,8 @@
 > **对应论文**：*Hyperbolic Contrastive Learning for Hierarchical 3D Point Cloud Embedding* (`arXiv:2501.02285v2`)  
 > **代码仓库**：`/DataDisk2/zzy/CodeSpace/Hyperbolic_PC`（本机 Mutagen 同步路径 `/Users/lightupon/ServerCodeSpace/Hyperbolic_PC`，GitHub `origin/main`）  
 > **运行环境**：远程 `4090` 服务器（4× RTX 4090 24 GB），Conda `/DataDisk2/zzy/envs/torch1_raw`（Python 3.7.16, PyTorch 1.13.1+cu117）  
-> **硬件约束**：全程仅使用 **GPU 0 与 GPU 1**，绝不占用 GPU 2 / GPU 3；所有远端训练任务均在 `tmux` 会话 `hyp_centroid_fix` 中后台运行（支持本机休眠）。  
-> **最后更新**：2026-12-01 11:40 (CST)
+> **硬件约束**：仅使用 **GPU 1**（GPU 0 已于 2026-12-02 14:34 按用户要求停用释卡；绝不占用 GPU 0 / GPU 2 / GPU 3）；所有远端训练任务均在 `tmux` 会话 `hyp_centroid_fix` 中后台运行（支持本机休眠）。  
+> **最后更新**：2026-12-02 23:30 (CST)
 
 ---
 
@@ -34,6 +34,9 @@
 | `b86456f` | 将默认 `--entail_weight` 从 `0.1` 对齐为 `0.001`（匹配作者成功日志，避免编码器塌缩）。 |
 | `a76e70b` | `tools/builder.py` / `tools/runner_pretrain.py` 关闭非训练集及验证集 DataLoader 的 `persistent_workers`（常驻 worker 从 96 降至 32）。 |
 | `4eb6951` | `verify_hierarchy.py` 克隆多 MERU 共享标量参数防污染；`tools/runner_finetune.py` 将 `ckpt-last` 改为每 10 epoch 及末轮保存（`ckpt-best` 仍每次刷新即存）。 |
+| `cac64b8` | `utils/parser.py` & `tools/runner_pretrain.py` 新增 `--dense_val_start_epoch`（默认 `200`）：Ep 200–300 每 1 个 epoch 验证 ModelNet40 SVM 并即时更新 `ckpt-best.pth`，同时保持 `ckpt-last.pth` 仅每 `val_freq` 轮及末轮写入。（**注意**：该 commit 遗漏了 `validate()` 读取磁盘 `ckpt-last.pth` 的依赖，已在 `09c458d` 修复。） |
+| `09c458d` | 修复 `tools/runner_pretrain.py` 中 `validate()` 依赖磁盘 `ckpt-last.pth` 导致非 `val_freq` 倍数轮次评估旧权重的 Bug：新增 `_load_eval_weights()` 直接从内存 `base_model.state_dict()` 加载至评估模型（306 tensor CPU 逐位核验 `max_diff=0.0`），并将 `save_last` 移至 `validate()` 之后以确保 `ckpt-last.pth` 同步记录最新 `metrics / best_metrics`。 |
+| `6e74711` | 新增配对固定种子 SVM 评测 `tools/eval_svm_fixed_seed.py`、论文同构径向图脚本 `tools/plot_paper_radial.py`（动态 `Pts < / >= Pts_part` 标注）、ModelNet40 训练集内 85/15 分层验证划分（`datasets/ModelNetDataset.py` + `cfgs/full/finetune_modelnet_valsplit.yaml`）、ShapeNetPart `--train_split` / `--eval_split` 参数（`segmentation/main.py`），以及 Plan 2 汇总器 `tools/summarize_plan2.py`。 |
 
 > **未提交的本机路径配置**（仅留在 `4090` 工作区）：`cfgs/dataset_configs/ShapeNet-55.yaml` 已指向空闲盘 `/DataDisk1/public/ShapeNet55-34/`，其余 ModelNet / segmentation / meru 路径指向 `/DataDisk2/zzy/...`。
 
@@ -72,42 +75,65 @@
 | `ablation_entail_only` | `entail_weight=0.1`, 无 centroid | Ep 14 停止 | Ep 14 掉至 `4.0519%` | ❌ **塌缩**：`entail_weight=0.1` 比 `mdm≈0.0035` 大 ~30×，压垮 `MAE_encoder`（`std≈1e-6`）。 |
 | `centroid_fixed_w01` | `entail_weight=0.1`, `fixed`, `cw=0.1` | Ep 24 停止 | Ep 24 掉至 `4.0519%` | ❌ **塌缩**：同上，`entail_weight=0.1` 过大。 |
 | `centroid_fixed_ew001_cw001` | `entail_weight=0.001`, `fixed [0.454,0.614,0.773]`, `cw=0.01` | Ep 30 停止 | Ep 25 峰值 `90.11%` → Ep 29–30 掉至 `4.0519%` | ❌ **塌缩**：跨 55 类的全局 Einstein 质心半径在 `cw=0.01`（仍高于 `mdm`）下过度挤压方向分布。 |
-| `centroid_fixed_ew001_cw0001` | `entail_weight=0.001`, `fixed [0.454,0.614,0.773]`, `cw=0.001` | Ep 83 手动停止 | Ep 0 `81.52%` → Ep 15 `88.45%` → Ep 30 `90.44%` → **Ep 55 `91.8963%`** → Ep 80 `91.53%` | ✅ **稳定无塌缩**：降权 10× 顺利通过 Ep 25–40；保留 Ep 55 `ckpt-best.pth` 作消融对照（同阶段 SVM 比 `mean_radius` 低 ~0.5%，但对冻结教师图像锥率极高 `88.20%`）。 |
-| **`centroid_meanrad_ew001_cw001`** | `entail_weight=0.001`, `mean_radius (mid=0.5)`, `cw=0.01` | Ep 288 手动停止（归档 `ckpt-epoch-285.pth`） | Ep 0 `81.60%` → Ep 70 `92.3825%` → Ep 185 `92.42%` → Ep 240 `92.71%` → **Ep 275 `92.7877%`** (`ckpt-best.pth`) → Ep 285 `92.4230%` | ✅ **主线成功**：全程稳定零塌缩，`mdm` 收敛至 `0.00223`，`entail=0.00000`，`cent=0.00000`，SVM 达作者固定曲率参考水平（`2290/2468 = 92.7877%`）。 |
+| `centroid_fixed_ew001_cw0001` | `entail_weight=0.001`, `fixed [0.454,0.614,0.773]`, `cw=0.001`, `--dense_val_start_epoch 200` | ✅ **已跑满 300 epoch**（2026-12-02 21:49 CST 收官；Ep 245→246 已端到端切换至 `09c458d` 实测通过；归档 `ckpt-best` [Ep 233]、`ckpt-epoch-250 / 275 / 300.pth`） | 5 的倍数真测：Ep 195 `92.18%` → Ep 225 `92.67%` → Ep 235 `92.83%` → 修复后逐轮峰值 Ep 285 `92.7877%`（未落盘）→ Ep 300 `92.2609%` | ✅ **全程稳定无塌缩**：`mdm=0.00224`, `lr=1e-6`；经配对 3 种子独立复测，旧 Bug 触发的 `ckpt-best` (Ep 233, `92.07%`) 实为 4 候选最低，已淘汰；有效候选为 `ep250` (`92.36%`) / `ep275` (`92.34%`) / `ep300` (`92.26%`)。 |
+| **`centroid_meanrad_ew001_cw001`** | `entail_weight=0.001`, `mean_radius (mid=0.5)`, `cw=0.01` | ✅ Ep 288 停止（归档 `ckpt-epoch-250 / 275 / 285.pth`） | Ep 0 `81.60%` → Ep 70 `92.3825%` → Ep 240 `92.71%` → **Ep 275 `92.7877%`** → Ep 285 `92.4230%` | ✅ **首轮主线**：全程零塌缩；配对 3 种子独立 SVM 中 **`orig-ep275` (`92.64%`)** 居全部 12 归档权重第一，已用 `ep275/285` 完成首轮 Stage 2/SAE 与 MN40/MN10 1k 试测。 |
+| **`centroid_meanrad_ew001_cw001_from250`** | 同上，`--resume` 自 `ckpt-epoch-250.pth`，`--dense_val_start_epoch 200` | ✅ 已于 Ep 297 停卡释出 GPU 0（保留 `ckpt-best.pth` [Ep 252]、`ckpt-epoch-275.pth`、`ckpt-last.pth` [Ep 295, `lr=4e-6`]） | 5 的倍数真测：Ep 255 `92.54%` → Ep 270 `92.59%` → Ep 275 `92.34%` → Ep 280 `92.75%` → Ep 295 `92.63%` | ✅ **独立目录续跑终点**：`ep295last` 配对 SVM `92.56%`（与 `orig-ep275` 仅差 `0.08%`），作为 `mean_radius` 训练终点与 `orig-ep275` 共同进入下游独立验证筛选。 |
+
+### 3.1 配对 3 种子独立 SVM 复测（`tools/eval_svm_fixed_seed.py`，12 归档权重全核验）
+输出：`experiments/stage2_final/svm_fixed_seed_summary.json`（共享同一确定性 test 集 + 3 组配对 train FPS 抽样 `seeds=0,1,2`，`LinearSVC(C=0.075, dual=False, random_state=s)`；反映同测试集下训练抽样波动，仅作候选初筛）。
+
+| 方法 | 权重 | 实际 Ep | 原日志 `best` | **配对 3 种子 Mean ± Std (%)** | `s0 / s1 / s2` (%) |
+|---|---|---:|---:|:---:|---|
+| 基线 | `MERU-based-ep250` (`woHyploss`) | 250 | `92.9903%` | `92.5986 ± 0.1665` | `92.38 / 92.79 / 92.63` |
+| 基线 | `MERU-based-ep300` (`woHyploss`) | 300 | `92.9903%` | `92.5041 ± 0.3438` | `92.02 / 92.75 / 92.75` |
+| **`mean_radius`** | **`meanrad-orig-ep275`** | **275** | `92.7877%` | **`92.6391 ± 0.1162`** | `92.63 / 92.79 / 92.50` |
+| `mean_radius` | `meanrad-orig-ep285` | 285 | `92.7877%` | `92.6121 ± 0.0505` | `92.67 / 92.54 / 92.63` |
+| `mean_radius` | `meanrad-f250-ep252best` | 252 | `92.8282%` | `92.6121 ± 0.0764` | `92.50 / 92.67 / 92.67` |
+| `mean_radius` | `meanrad-orig-ep250` | 250 | `92.7066%` | `92.5851 ± 0.2827` | `92.26 / 92.54 / 92.95` |
+| `mean_radius` | **`meanrad-f250-ep295last`（终点）** | **295** | `92.8282%` | **`92.5581 ± 0.1337`** | `92.75 / 92.46 / 92.46` |
+| `mean_radius` | `meanrad-f250-ep275` | 275 | `92.8282%` | `92.4500 ± 0.0191` | `92.46 / 92.42 / 92.46` |
+| **`fixed`** | **`fixed-ep250`** | **250** | `92.8282%` | **`92.3555 ± 0.1698`** | `92.59 / 92.30 / 92.18` |
+| `fixed` | `fixed-ep275` | 275 | `92.8282%` | `92.3420 ± 0.3156` | `92.54 / 92.59 / 91.90` |
+| `fixed` | **`fixed-ep300`（终点）** | **300** | `92.8282%` | **`92.2609 ± 0.0875`** | `92.18 / 92.22 / 92.38` |
+| `fixed` | `fixed-best`（受旧 Bug 触发） | **233** | `92.8282%` | **`92.0719 ± 0.1492`**（淘汰） | `92.26 / 92.06 / 91.90` |
+
+> **原作者历史权重血缘核验备忘**：`meru_woHyploss` 实测为干净的从零 300 epoch（`AdamW step = 123,109`，`pts_proj` 全程无优化器状态 `357/361`）；而 `meru_withHyploss2` 并非直接从 `meru_woHyploss` 续训（其 Ep 7 优化器步数已达 `333,764`，Ep 153 达 `393,478`，说明继承了 `330,492` 步更早的优化器状态，且原作者在下游 MN40 1k 用了 `ckpt-last.pth` [Ep 25]，MN40 8k 与 ShapeNetPart 用了 `ckpt-last-153.pth` [Ep 153]）。
 
 ---
 
 ## 四、Stage 2：全量双曲几何与 SAE 字典解耦评估
 
-输出目录：`experiments/stage2_ep275/`（日志 `stage2.log`，基于不可变权重 `ckpt-epoch-275.pth` 与其他 4 模型同批次对比）
+终版终点对比输出目录：`experiments/stage2_final/`（日志 `stage2_final.log`，以 `Ours-fixed-ep300` 与 `Ours-meanrad-ep295` 各自训练终点对比 3 个基线）；早期对照存档于 `experiments/stage2_ep275/`。
 
-### 4.1 5 模型全量 409-batch 几何层次对比（52,352 样本）
+### 4.1 5 模型终版全量 409-batch 几何层次对比（52,352 样本）
 
 #### （1）三模态原点距离、真实质心半径与层次顺序（Fig. 1c / Fig. 2b）
 | 模型 | `dist0(Text)` | `dist0(Pts)` | `dist0(Img)` | 真实质心半径 `r_txt / r_pts / r_img` | `Text < Pts < Img` |
 |---|---:|---:|---:|:---:|:---:|
-| `CLIP-based` (cos to `[ROOT]`) | `0.304` | `0.110` | `0.211` | — | ❌ (`Pts < Img < Text`) |
-| `MERU-based` (`woHyploss`) | `0.535` | `0.157` | `0.777` | `0.455 / 0.155 / 0.774` | ❌ (`Pts` 原点坍缩) |
-| `Ours-orig` (`meru_withHyploss2` ep 153) | `0.628` | `0.687` | `0.686` | `0.556 / 0.687 / 0.684` | ❌ (学生 `img_tok` 压在 `pts` 内) |
-| `Ours-fixed-ep55` (`fixed, cw=0.001`) | `0.518` | `0.633` | `0.785` | **`0.453 / 0.621 / 0.783`** | ✅ 严格分离 |
-| **`Ours-meanrad-ep275`** (`mean_radius`) | **`0.573`** | **`0.680`** | **`0.784`** | **`0.500 / 0.669 / 0.781`** | ✅ 严格分离 |
+| `CLIP-based` (Ep 300, cos to `[ROOT]`) | `0.304` | `0.110` | `0.211` | — | ❌ (`Pts < Img < Text`) |
+| `MERU-based` (`woHyploss`, Ep 300) | `0.535` | `0.157` | `0.777` | `0.455 / 0.155 / 0.774` | ❌ (`Pts` 原点坍缩) |
+| `Ours-orig` (`meru_withHyploss2`, Ep 153) | `0.628` | `0.687` | `0.686` | `0.556 / 0.687 / 0.684` | ❌ (学生 `img_tok` 压在 `pts` 内) |
+| **`Ours-fixed-ep300`** (`fixed, cw=0.001`) | **`0.529`** | **`0.632`** | **`0.779`** | **`0.452 / 0.615 / 0.775`**（贴合目标 `0.454/0.614/0.773`） | ✅ 严格分离 |
+| **`Ours-meanrad-ep295`** (`mean_radius, cw=0.01`) | **`0.573`** | **`0.680`** | **`0.784`** | **`0.500 / 0.670 / 0.782`** | ✅ 严格分离 |
 
 #### （2）Whole→Part（Fig. 2a）、方向多样性与逐样本蕴含锥满足率
 | 模型 | `Pts_whole → Pts_part` | `Text_whole → Text_part` | `cos_pts` | `Cone(Txt_tok⊐Pts)` | `Cone(Pts⊐Img_tok)` | `Cone(Pts⊐Pts_part)` | `Cone(Pts⊐Img_feat)` | `Cone(Txt_feat⊐Pts)` |
 |---|:---:|:---:|---:|---:|---:|---:|---:|---:|
-| `MERU-based` | `0.157 → 0.054` ❌ | `0.535 → 0.535` | `0.97669` | `0.00%` | `0.00%` | `0.00%` | `0.00%` | `0.00%` |
-| `Ours-orig` | `0.687 → 0.657` ❌ | `0.628 → 0.620` | **`0.99961`** ❌ | `0.00%` | `0.00%` | `0.60%` | `0.00%` | `0.00%` |
-| `Ours-fixed-ep55` | **`0.633 → 1.183`** ✅ | `0.518 → 0.509` | **`0.96035`** | `98.58%` | `100.00%` | `99.98%` | **`88.20%`** | `3.63%` |
-| **`Ours-meanrad-ep275`** | **`0.680 → 0.794`** ✅ | `0.573 → 0.515` | **`0.96913`** | **`99.31%`** | **`99.92%`** | **`100.00%`** | `26.49%` | `5.30%` |
+| `MERU-based` (Ep 300) | `0.157 → 0.054` ❌ | `0.535 → 0.535` | `0.97669` | `0.00%` | `0.00%` | `0.00%` | `0.00%` | `0.00%` |
+| `Ours-orig` (Ep 153) | `0.687 → 0.657` ❌ | `0.628 → 0.620` | **`0.99961`** ❌ | `0.00%` | `0.00%` | `0.60%` | `0.00%` | `0.00%` |
+| **`Ours-fixed-ep300`** | **`0.632 → 0.853`** ✅ | `0.529 → 0.515` | **`0.94949`** | **`99.89%`** | **`99.95%`** | **`100.00%`** | **`75.05%`** | `2.72%` |
+| **`Ours-meanrad-ep295`** | **`0.680 → 0.794`** ✅ | `0.573 → 0.515` | **`0.96904`** | **`99.26%`** | **`99.91%`** | **`100.00%`** | `25.84%` | **`5.28%`** |
 
 #### （3）Table I Gromov 相对双曲度 $\delta_{\text{rel}}$（越低越树状）
 | 模型 | `text_token` (Hyp / Euc) | `pts` (Hyp / Euc) | `img_token` (Hyp / Euc) |
 |---|:---:|:---:|:---:|
 | `CLIP-based` (Euc) | `0.232` | `0.326` | `0.273` |
-| `MERU-based` | `0.223 / 0.223` | `0.266 / 0.266` | `0.307 / 0.307` |
-| `Ours-orig` | `0.268 / 0.268` | `0.296 / 0.293` | `0.242 / 0.242` |
-| `Ours-fixed-ep55` | `0.264 / 0.264` | `0.352 / 0.352` | `0.271 / 0.271` |
-| `Ours-meanrad-ep275` | `0.246 / 0.246` | `0.329 / 0.329` | `0.302 / 0.302` |
+| `MERU-based` (Ep 300) | `0.223 / 0.223` | `0.266 / 0.266` | `0.307 / 0.307` |
+| `Ours-orig` (Ep 153) | `0.268 / 0.268` | `0.296 / 0.293` | `0.242 / 0.242` |
+| **`Ours-fixed-ep300`** | `0.240 / 0.240` | `0.343 / 0.343` | `0.324 / 0.324` |
+| **`Ours-meanrad-ep295`** | `0.246 / 0.246` | `0.326 / 0.326` | `0.303 / 0.303` |
+
+> **注**：`stage2_final_queue` 的 Step 3（`radial_fixed_ep300` / `radial_meanrad_ep295` 论文同构径向图）与 Step 4（`sae_fixed_ep300` SAE 分析，独立缓存 `experiments/stage2_final/sae_fixed_ep300/feats.pt`）正在 GPU 1 运行收尾中（预计 2026-12-03 ~00:15 CST 完成）。
 
 ### 4.2 SAE 稀疏字典解耦对比（Fig. 3a / 3b，52,468 样本，512 → 2560 原子，50 epochs，`l1_coef=1e-2`）
 特征已缓存至 `experiments/stage2_ep275/sae_{meanrad_ep275,ours_orig}/feats.pt`。
@@ -121,18 +147,27 @@
 | `recon_mse`（重构 MSE） | `1.08e-7` | `2.85e-7` | 原版更低因塌缩近 1D，仅 4.7 原子即可复原 |
 | Fig. 3b 10 类激活峰纵轴上限 | `0.5%`（多数类仅 1 原子） | **`2.5%`**（5×，类间峰清晰分离） | 类别区分度显著更强 |
 
+### 4.3 论文同构径向图绘制与 `Text_part` 反转实测归因（`ckpt-epoch-285.pth`）
+- 新增脚本 `tools/plot_paper_radial.py`（输出与缓存位于 `4090` `experiments/paper_compare_meanrad_ep285/`，300 DPI 高清图已同步至本机 `figures_meanrad_ep285/`）：
+  - **跨模态径向图**（对标 Fig. 2b）：`Text = 0.573 ± 0.007` < `Point Clouds = 0.679 ± 0.038` < `Image = 0.784 ± 0.008`（三模态零重叠，锥满足率 `Text→Pts 98.9%`、`Pts→Img 99.9%`）。
+  - **模态内径向图**（对标 Fig. 2a）：`Pts (0.679 ± 0.038) < Pts_part (0.794 ± 0.019)`（`100.0%` 锥满足率，彻底纠正原版反转）；`Text_part (0.515 ± 0.024) < Text (0.573 ± 0.007)`（与论文 Fig. 2a 左图同向）。
+- **`Text_part < Text` 而 `Pts < Pts_part` 的实测根因**：
+  1. `cal_entail_loss` 中原作者保留了第 3 项 `pts → pts_part` 蕴含锥，但注释掉了第 5 项 `text → text_part`（`text_token_part` 形参未被使用）；
+  2. 实测冻结 MERU 文本教师在 ShapeNet-55 全 55 类 × 10 轮模板上本身就给出 `encode_text (0.5847 ± 0.0310) > encode_text_part (0.5724 ± 0.0321)`（64.7% 样本 `part < whole`）；
+  3. 60% 掩码下的 `SmoothL1` 蒸馏存在向期望收缩效应，且 `text_token_part` 无 `mean_radius` 托底。
+
 ---
 
-## 五、Stage 3：下游微调进度与待办（基于 `ckpt-epoch-285.pth`）
+## 五、Stage 3：下游微调进度与结果（基于 `mean_radius` `ckpt-epoch-285.pth`）
 
-| 任务 | GPU | 配置 / 实验名 | 状态 | 当前实测结果 | 论文基线 (`Ours`) |
-|---|---|---|---|---|---|
-| **ModelNet40 1k** | GPU 1 | `finetune_modelnet_meru.yaml` / `meanrad_ep285_mn40_1k` | 🔄 运行中（Ep 190 / 300，剩余 ~1.8h） | 当前最佳 **`93.1929%`** (Ep 23)，近期 `92.1–92.9%` | `93.64%` |
-| **ModelNet10 1k** | GPU 1 | `finetune_modelnet10.yaml` / `meanrad_ep285_mn10_1k` | ⏳ 队列中（MN40 完后自动续跑，~0.8h） | — | `95.37%` |
-| **MN40 / MN10 Voting** | GPU 1 | `--test`（排在两项训练完成后自动跑，~1.5–2h） | ⏳ 队列中 | — | `93.64%` / `95.37%` |
-| **ShapeNetPart 分割** | 待定 (GPU 0 空闲) | `segmentation/main.py`（~15–16h） | ⏸ 待启动 | — | `mIoU_C 84.91 / mIoU_I 86.49` |
-| **ModelNet40 8k** | 待定 (GPU 0 空闲) | `finetune_modelnet_8k.yaml`（~9.5h） | ⏸ 待启动 | — | `94.30%` |
-| **ModelNet40 Few-shot (40 folds)** | 待定 (GPU 0 空闲) | `fewshot.yaml`（须加 `NO_SAVE_CKPT=1`，~3.5h） | ⏸ 待启动 | — | `97.4 / 99.1 / 93.5 / 95.9` |
+日志：`experiments/stage3_ep285/gpu1_mn40_mn10.log`
+
+| 任务 | GPU | 配置 / 实验名 | 状态 | 实测无投票 (`[TEST]`) | 实测 Voting (`[TEST_VOTE]`) | 论文基线 (`Ours`, 无投票) | 客观对比 |
+|---|---|---|---|---:|---:|---:|---|
+| **ModelNet40 1k** | GPU 1 | `finetune_modelnet_meru.yaml` / `meanrad_ep285_mn40_1k` | ✅ 已完成 | **`93.1929%`**（末轮 `92.34%`） | `93.3144%`（299×10 口径） | `93.64%` (`MERU 93.07%`) | 高于 `MERU-based (+0.12%)`，低于论文 `Ours (-0.45%)` |
+| **ModelNet10 1k** | GPU 1 | `finetune_modelnet10.yaml` / `meanrad_ep285_mn10_1k` | ✅ 已完成 | **`95.3745%`**（末轮 `94.05%`） | `95.4846%`（299×10 口径） | `95.37%` (`MERU 94.71%`) | **无投票追平论文 `Ours`**，超 `MERU-based (+0.66%)` |
+| **Plan 2 过夜筛选 + Few-shot 队列** | GPU 1 | `tmux: plan2_overnight` (`experiments/plan2_overnight/run_plan2_after_stage2.sh`) | ⏳ 已排队（待 `stage2_final_queue` 结束自动接棒，预计 ~18–20.7h） | — | — | — | **阶段 A**：4 路 MN40 1k 85/15 训练集内独立验证（`meanrad_ep275 / meanrad_ep295 / fixed_ep250 / fixed_ep300`, 80 ep, `NO_SAVE_CKPT=1`）；**阶段 B**：ShapeNetPart 官方 `train/val` 60-ep 退火筛选（`meanrad` A 胜者 + `fixed` A 胜者 + `fixed_ep300` 对照）；**阶段 C**：两方法 A 胜者各跑 Few-shot 40 folds（`NO_SAVE_CKPT=1`）。汇总自动写入 `stage{A,B,C}_*summary.json`。 |
+| **正式全量下游终测（待 Plan 2 锁定权重后启动）** | GPU 1 | MN40 1k（全量 3 固定种子 + `MERU-based Ep 300` 对照）、ShapeNetPart 300 ep（~16h）、MN40 8k（~9.5h） | ⏸ 待 Plan 2 结束后定权重启动 | — | — | — | 主表汇报预先固定轮次无投票 `mean ± std`，另列原脚本跨 epoch `best_acc` 对齐历史口径。 |
 
 ---
 
@@ -185,3 +220,10 @@
     - `.git` 与 `experiments/` 仅存于 `4090`，本机改代码后务必 `mutagen sync flush server-codespace` 再操作远端；远端 Python 3.7 脚本中避免 f-string 花括号内含反斜杠或同种引号。
     - `runner_pretrain.py` 日志打印的 `lr` 是空分组 `param_groups[0]`（`10 * lr`，峰值 `0.005`），实际主干学习率为其 1/10（峰值 `0.0005`），属原代码打印习惯而非超参错误。
     - 连接 `4090` 需本机开启 VPN；若出现 `Connection closed by 58.198.176.200 port 22` 或超时，优先核查 VPN，服务端 `tmux` 任务不受断连影响。
+18. **独立目录 `--resume` 两大细节**：
+    - `utils/config.py:get_config` 在 `--resume` 时会强制读取目标实验目录下的 **`config.yaml`**，复制快照到独立续跑目录时必须同时拷贝 `config.yaml` 与 `ckpt-last.pth`。
+    - `runner_pretrain.py` 在旧版 `cac64b8` 中先写 `ckpt-last.pth` 再 `validate()` 且 `validate()` 从磁盘读 `ckpt-last.pth`，已于 `09c458d` 彻底修复为内存直传 + 先验证后写 `ckpt-last.pth`。
+19. **选模与脚本边界避坑**：
+    - `ModelNetDataset` 在 `train` 集内部随机打乱点序，导致单次在线 SVM 同一份权重也可抖动 `±0.4%–1.0%`；候选初筛一律用 `tools/eval_svm_fixed_seed.py`（配对 3 种子），正式选模用独立验证集（`finetune_modelnet_valsplit.yaml` 85/15 分层切分，以及 `segmentation/main.py --train_split train --eval_split val`），不拿官方 test 选模。
+    - `segmentation/main.py` 第 78 行会执行 `os.environ["CUDA_VISIBLE_DEVICES"] = args.gpu` 覆盖环境变量；在 GPU 1 运行时务必显式传 `--gpu 1`（严禁漏传默认 `'0'` 误占 GPU 0）。
+    - `tools/train_sae_analysis.py` 若检测到 `--cache_feats` 已存在会直接复用旧特征；更换 checkpoint 补跑 SAE 时务必指定全新独立缓存路径。
