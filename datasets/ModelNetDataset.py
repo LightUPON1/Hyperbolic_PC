@@ -58,8 +58,11 @@ class ModelNet(Dataset):
         self.num_category = config.NUM_CATEGORY
         self.process_data = True
         self.uniform = True
-        split = config.subset
-        self.subset = config.subset
+        val_ratio = float(config.get('val_split_ratio', 0.0))
+        val_role = config.get('val_split_role', None)
+        use_in_train_split = (val_ratio > 0.0 and val_role in ('train', 'val'))
+        split = 'train' if use_in_train_split else config.subset
+        self.subset = val_role if use_in_train_split else config.subset
 
         if self.num_category == 10:
             self.catfile = os.path.join(self.root, 'modelnet10_shape_names.txt')
@@ -116,6 +119,34 @@ class ModelNet(Dataset):
                 print_log('Load processed data from %s...' % self.save_path, logger='ModelNet')
                 with open(self.save_path, 'rb') as f:
                     self.list_of_points, self.list_of_labels = pickle.load(f)
+
+        if use_in_train_split:
+            val_seed = int(config.get('val_split_seed', 0))
+            rng = np.random.RandomState(val_seed)
+            by_cls = {}
+            for idx_i, (cls_name, _) in enumerate(self.datapath):
+                by_cls.setdefault(cls_name, []).append(idx_i)
+            keep_idx = []
+            for cls_name in sorted(by_cls.keys()):
+                idxs = list(by_cls[cls_name])
+                rng.shuffle(idxs)
+                n_val = max(1, int(round(len(idxs) * val_ratio)))
+                if n_val >= len(idxs):
+                    n_val = max(1, len(idxs) - 1)
+                if val_role == 'val':
+                    keep_idx.extend(idxs[:n_val])
+                else:
+                    keep_idx.extend(idxs[n_val:])
+            keep_idx.sort()
+            self.datapath = [self.datapath[i] for i in keep_idx]
+            if self.process_data:
+                self.list_of_points = [self.list_of_points[i] for i in keep_idx]
+                self.list_of_labels = [self.list_of_labels[i] for i in keep_idx]
+            print_log(
+                '[ModelNet Stratified Split] role=%s, ratio=%.3f, seed=%d, size=%d'
+                % (val_role, val_ratio, val_seed, len(self.datapath)),
+                logger='ModelNet',
+            )
 
     def __len__(self):
         return len(self.datapath)

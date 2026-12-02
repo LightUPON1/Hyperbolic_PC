@@ -63,6 +63,10 @@ def parse_args():
     parser.add_argument('--npoint', type=int, default=2048, help='point Number')
     parser.add_argument('--normal', action='store_true', default=False, help='use normals')
     parser.add_argument('--ckpts', type=str, default='../model_zoo/pretrain.pth', help='ckpts')
+    parser.add_argument('--train_split', type=str, default='trainval', choices=['train', 'trainval'],
+                        help='ShapeNetPart training split (trainval for final, train for val screening)')
+    parser.add_argument('--eval_split', type=str, default='test', choices=['val', 'test'],
+                        help='ShapeNetPart evaluation split (test for final, val for screening)')
     # parser.add_argument('--root', type=str, default='~/CodeSpace/data/shapenetcore_partanno_segmentation_benchmark_v0_normal/',
     parser.add_argument('--root', type=str, default='/home/lyj/CodeSpace/Dataset/ShapeNet55-34/shapenetcore_partanno_segmentation_benchmark_v0_normal/',
                         help='data root')
@@ -111,14 +115,14 @@ def main(args):
 
     root = args.root
 
-    TRAIN_DATASET = PartNormalDataset(root=root, npoints=args.npoint, split='trainval', normal_channel=args.normal)
+    TRAIN_DATASET = PartNormalDataset(root=root, npoints=args.npoint, split=args.train_split, normal_channel=args.normal)
     trainDataLoader = torch.utils.data.DataLoader(TRAIN_DATASET, batch_size=args.batch_size, shuffle=True,
                                                   num_workers=8, drop_last=True)
-    TEST_DATASET = PartNormalDataset(root=root, npoints=args.npoint, split='test', normal_channel=args.normal)
+    TEST_DATASET = PartNormalDataset(root=root, npoints=args.npoint, split=args.eval_split, normal_channel=args.normal)
     testDataLoader = torch.utils.data.DataLoader(TEST_DATASET, batch_size=args.batch_size * 2, shuffle=False,
                                                  num_workers=8)
-    log_string("The number of training data is: %d" % len(TRAIN_DATASET))
-    log_string("The number of test data is: %d" % len(TEST_DATASET))
+    log_string("The number of training data (%s) is: %d" % (args.train_split, len(TRAIN_DATASET)))
+    log_string("The number of eval data (%s) is: %d" % (args.eval_split, len(TEST_DATASET)))
 
     num_classes = 16
     num_part = 50
