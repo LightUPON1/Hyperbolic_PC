@@ -37,6 +37,11 @@ def get_args():
     parser.add_argument('--ckpts', type=str, default=None, help='test used ckpt path')
     parser.add_argument('--val_freq', type=int, default=1, help='test freq')
     parser.add_argument(
+        '--dense_val_start_epoch',
+        type=int,
+        default=200,
+        help='validate every epoch starting from this epoch regardless of val_freq (-1 to disable)')
+    parser.add_argument(
         '--vote',
         action='store_true',
         default=False,

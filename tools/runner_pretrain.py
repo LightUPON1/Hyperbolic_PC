@@ -311,8 +311,14 @@ def run_net(args, config, train_writer=None, val_writer=None):
                              delta_hyperbolocity[3][0], delta_hyperbolocity[3][1],
                              delta_hyperbolocity[4][0], delta_hyperbolocity[4][1]), logger=logger)
 
-        need_val = (config.validate != "none" and epoch % args.val_freq == 0)
-        if need_val or (epoch % args.val_freq == 0) or (epoch == config.max_epoch):
+        dense_val_start = getattr(args, 'dense_val_start_epoch', 200)
+        save_last = (epoch % args.val_freq == 0) or (epoch == config.max_epoch)
+        need_val = (config.validate != "none") and (
+            (epoch % args.val_freq == 0)
+            or (dense_val_start >= 0 and epoch >= dense_val_start)
+            or (epoch == config.max_epoch)
+        )
+        if save_last:
             builder.save_checkpoint(
                 base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args,
                 logger=logger, skip_frozen_teacher=True
