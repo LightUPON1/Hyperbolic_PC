@@ -318,24 +318,28 @@ def run_net(args, config, train_writer=None, val_writer=None):
             or (dense_val_start >= 0 and epoch >= dense_val_start)
             or (epoch == config.max_epoch)
         )
-        if save_last:
-            builder.save_checkpoint(
-                base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args,
-                logger=logger, skip_frozen_teacher=True
-            )
 
         if need_val:
             torch.cuda.empty_cache()
-            # Validate the current model
-            metrics = validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, args, config, logger=logger)
+            # Validate the live in-memory model directly (never rely on disk ckpt-last.pth)
+            metrics = validate(
+                extra_train_dataloader, extra_test_dataloader, epoch, val_writer,
+                args, config, logger=logger, src_model=base_model
+            )
 
-            # Save ckeckpoints
+            # Save best checkpoint
             if metrics.better_than(best_metrics):
                 best_metrics = metrics
                 builder.save_checkpoint(
                     base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-best', args,
                     logger=logger, skip_frozen_teacher=True
                 )
+
+        if save_last:
+            builder.save_checkpoint(
+                base_model, optimizer, epoch, metrics, best_metrics, 'ckpt-last', args,
+                logger=logger, skip_frozen_teacher=True
+            )
 
         if epoch % 25 == 0 and epoch >= 250:
             builder.save_pretrain_model(base_model, optimizer, epoch, metrics, best_metrics, f'ckpt-epoch-{epoch:03d}',
@@ -349,7 +353,25 @@ def run_net(args, config, train_writer=None, val_writer=None):
         val_writer.close()
 
 
-def validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, args, config, logger=None):
+def _load_eval_weights(eval_model, src_model, ckpt_path, logger=None):
+    if src_model is None:
+        eval_model.load_model_from_ckpt(ckpt_path, log=False)
+        return
+    raw_sd = src_model.module.state_dict() if hasattr(src_model, 'module') else src_model.state_dict()
+    base_ckpt = {}
+    for k, v in raw_sd.items():
+        k = k.replace("module.", "")
+        if k.startswith('MAE_encoder.'):
+            k = k[len('MAE_encoder.'):]
+        elif k.startswith('base_model.'):
+            k = k[len('base_model.'):]
+        base_ckpt[k] = v.detach().cpu()
+    incompatible = eval_model.load_state_dict(base_ckpt, strict=False)
+    if incompatible.missing_keys:
+        print_log(f"[VALIDATION WARNING] Missing keys loading in-memory weights: {incompatible.missing_keys}", logger=logger)
+
+
+def validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, args, config, logger=None, src_model=None):
     print_log(f"[VALIDATION] Start validating epoch {epoch}", logger=logger)
 
     if config.validate == "zeroshot":
@@ -358,7 +380,7 @@ def validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, a
 
         base_model = builder.model_builder(config.model)
         text_model = TextTransformer(config.model)
-        base_model.load_model_from_ckpt(os.path.join(args.experiment_path, 'ckpt-last.pth'), log=False)
+        _load_eval_weights(base_model, src_model, os.path.join(args.experiment_path, 'ckpt-last.pth'), logger=logger)
 
         if args.use_gpu:
             base_model.to(args.local_rank)
@@ -414,12 +436,14 @@ def validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, a
 
         acc = rignt_num / sample_num * 100
         print_log('[Validation] zeroshot acc = %.4f' % acc, logger=logger)
+        del base_model, text_model
+        torch.cuda.empty_cache()
 
     elif config.validate == "svm":
 
         config = cfg_from_yaml_file('cfgs/svm/modelnet40.yaml')
         base_model = builder.model_builder(config.model)
-        base_model.load_model_from_ckpt(os.path.join(args.experiment_path, 'ckpt-last.pth'), log=False)
+        _load_eval_weights(base_model, src_model, os.path.join(args.experiment_path, 'ckpt-last.pth'), logger=logger)
 
         if args.use_gpu:
             base_model.to(args.local_rank)
@@ -479,6 +503,8 @@ def validate(extra_train_dataloader, extra_test_dataloader, epoch, val_writer, a
 
             if args.distributed:
                 torch.cuda.synchronize()
+        del base_model
+        torch.cuda.empty_cache()
 
     # Add testing results to TensorBoard
     if val_writer is not None:
